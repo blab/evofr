@@ -30,6 +30,7 @@ from .models import (
     PianthamModel,
     RelativeFitnessDR,
     RelativeFitnessHSGP,
+    TimeVaryingMLR,
 )
 from .models.renewal_model import *
 from .posterior import (

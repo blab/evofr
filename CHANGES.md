@@ -9,6 +9,12 @@ The "__NEXT__" heading below describes changes in the unreleased development sou
 
 # __NEXT__
 
+# 0.3.0 (December 6, 2026)
+
+## Features
+
+ - Add `TimeVaryingMLR` (`evofr.TimeVaryingMLR`), an anchored multinomial logistic regression model allowing smooth time-varying per-variant daily growth rates $r_v(t) = r_{0,v} + \delta_v(t)$ with a compact per-variant active-span orthogonal SVD basis (`matern32`, `rbf`, or `rw` temporal priors), smooth outside-span tapering so extinct variants never resurrect, exact constant-MLR nesting as `fixed_sigma -> 0`, and anchored `forecast_frequencies`.
+
 # 0.2.2 (December 5, 2026)
 
 ## Changes
