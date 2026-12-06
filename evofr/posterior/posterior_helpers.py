@@ -423,7 +423,7 @@ def get_sites_variants_tidy(
 
             # Create median entry
             entry_med = entry.copy()
-            entry_med["value"] = np.around(med[v], decimals=3)
+            entry_med["value"] = np.around(med[v], decimals=4)
             entry_med["ps"] = "median"
 
             # Add median entry
@@ -431,7 +431,7 @@ def get_sites_variants_tidy(
 
             # Create mean entry
             entry_mean = entry.copy()
-            entry_mean["value"] = np.around(means[v], decimals=3)
+            entry_mean["value"] = np.around(means[v], decimals=4)
             entry_mean["ps"] = "mean"
 
             # Add mean entry
@@ -443,10 +443,10 @@ def get_sites_variants_tidy(
                 entry_upper = entry.copy()
 
                 # Add values from intervals
-                entry_lower["value"] = np.around(quants[i][0, v], decimals=3)
+                entry_lower["value"] = np.around(quants[i][0, v], decimals=4)
                 entry_lower["ps"] = f"HDI_{round(p * 100)}_lower"
 
-                entry_upper["value"] = np.around(quants[i][1, v], decimals=3)
+                entry_upper["value"] = np.around(quants[i][1, v], decimals=4)
                 entry_upper["ps"] = f"HDI_{round(p * 100)}_upper"
 
                 # Add upper and lower bounds

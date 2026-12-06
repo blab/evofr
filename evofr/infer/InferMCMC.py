@@ -18,6 +18,7 @@ class InferMCMC:
         num_warmup: int,
         num_samples: int,
         kernel: Type[MCMCKernel],
+        predict_obs: bool = True,
         **kernel_kwargs
     ):
         """Construct class for specifying MCMC inference method.
@@ -39,6 +40,7 @@ class InferMCMC:
         """
         self.num_warmup = num_warmup
         self.num_samples = num_samples
+        self.predict_obs = predict_obs
         self.handler = MCMCHandler(kernel=kernel, **kernel_kwargs)
 
     def fit(
@@ -67,7 +69,9 @@ class InferMCMC:
 
         # Fit model and retrieve samples
         self.handler.fit(model.model_fn, input, self.num_warmup, self.num_samples)
-        samples = self.handler.predict(model.model_fn, input)
+        samples = self.handler.predict(
+            model.model_fn, input, predict_obs=self.predict_obs
+        )
 
         # Create object to hold posterior samples and data
         self.posterior = PosteriorHandler(

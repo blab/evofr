@@ -1,3 +1,22 @@
+"""
+WARNING: This module is EXPERIMENTAL and KNOWN TO BE BUGGY. Do not use in
+production or scientific analyses without fixing the known issues below:
+
+  1. Off-by-one eigenvalues: `HSGaussianProcess.__init__` computes eigenvalues
+     for `j = 0..num_basis-1` (`lams[0] = 0`) while `make_features` evaluates
+     basis functions for `m = 1..num_basis`, misaligning spectral weights.
+  2. Uncentered domain / periodic wraparound: `ts = np.arange(N_time)` is not
+     centered on `[-L, L]` and the default `L = 50` causes the Dirichlet basis
+     to repeat periodically with period `4*L = 200` days on longer series.
+  3. Incorrect `Matern.spd` angular-frequency scaling: includes an extra
+     `4 * pi**2` factor on `w**2`.
+  4. `not_yet_observed` masks `t = 0` as unobserved for all variants even when
+     sequences are present, and subtracts an arbitrary `-10` step discontinuity.
+  5. Single fixed pivot variant and unanchored `init_logit` at `t = 0`, which
+     breaks on multi-year spans.
+"""
+
+import warnings
 from functools import partial
 from typing import Optional
 
@@ -241,11 +260,27 @@ def relative_fitness_hsgp_numpyro(
 
 
 class RelativeFitnessHSGP(ModelSpec):
+    """EXPERIMENTAL / BUGGY: Hilbert-space GP relative fitness model.
+
+    WARNING: This model has multiple known mathematical and implementation bugs
+    (off-by-one HSGP eigenvalues, uncentered domain with periodic wraparound for
+    `N_time > L`, incorrect Matérn spectral density scaling, and a buggy
+    `not_yet_observed` mask at `t = 0`). See the module docstring for details.
+    """
+
     def __init__(
         self,
         hsgp: Optional[HSGaussianProcess] = None,
         tau: Optional[float] = None,
     ):
+        warnings.warn(
+            "RelativeFitnessHSGP is experimental and has known bugs (off-by-one "
+            "HSGP eigenvalues, uncentered L=50 periodic wraparound, Matern SPD "
+            "scaling, and not_yet_observed masking at t=0). Do not rely on its "
+            "output without fixing these issues.",
+            UserWarning,
+            stacklevel=2,
+        )
         self.hsgp = hsgp if hsgp is not None else SquaredExponential(L=50, num_basis=30)
         self.tau = tau
         self.model_fn = partial(

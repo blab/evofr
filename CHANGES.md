@@ -9,6 +9,16 @@ The "__NEXT__" heading below describes changes in the unreleased development sou
 
 # __NEXT__
 
+# 0.2.2 (December 5, 2026)
+
+## Changes
+
+ - Anchor `MultinomialLogisticRegression` and `HierMLR` logits at each variant's count-weighted median sampling date relative to the empirical-frequency-weighted mean growth rate, eliminating multi-year intercept underflow and prior shrinkage while preserving the exact multinomial likelihood, and anchor `forecast_frequencies` on final observed-period frequencies.
+ - Add an optional `predict_obs` flag (default `True`) to `InferMCMC` / `MCMCHandler.predict` so callers that only need latent frequencies and growth advantages can skip expensive posterior-predictive `Multinomial` sampling.
+ - Export 4 decimal places (up from 3) for non-dated scalar posterior sites (e.g. `ga`) in `get_sites_variants_tidy` to avoid truncation error on small multi-year growth advantages.
+ - Flag `RelativeFitnessHSGP` with a docstring notice and runtime `UserWarning` documenting known bugs in its HSGP spectral approximation and masking logic.
+ - Replace the non-PEP-508 `pyyaml = "^5 || ^6"` specifier in `pyproject.toml` with `">=5,<7"`.
+
 # 0.2.1 (June 18, 2026)
 
 ## Changes

@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "evofr"
-version = "0.2.1"
+version = "0.2.2"
 description = "Tools for evolutionary forecasting."
 authors = ["marlinfiggins <marlinfiggins@gmail.com>"]
 license = "AGPL-3.0"
@@ -18,7 +18,7 @@ numpyro = "^0.13.2"
 blackjax = "^0.9.6"
 matplotlib = "^3.9"
 seaborn = "^0.13.2"
-pyyaml = "^5 || ^6"
+pyyaml = ">=5,<7"
 
 [tool.poetry.group.dev.dependencies]
 jupyter = "^1.0.0"

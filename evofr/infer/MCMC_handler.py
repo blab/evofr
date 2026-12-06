@@ -87,8 +87,8 @@ class MCMCHandler:
         with open(file_path, "rb") as f:
             self.samples, self.rng_key = pickle.load(f)
 
-    def predict(self, model: Callable, data: Dict, **kwargs):
-        predictive = Predictive(model, self.params)
+    def predict(self, model: Callable, data: Dict, predict_obs: bool = True, **kwargs):
+        predictive = Predictive(model, self.params, **kwargs)
         self.rng_key, rng_key_ = random.split(self.rng_key)
-        samples_pred = predictive(rng_key_, pred=True, **data)
+        samples_pred = predictive(rng_key_, pred=predict_obs, **data)
         return {**self.params, **samples_pred}

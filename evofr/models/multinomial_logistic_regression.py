@@ -7,9 +7,95 @@ import numpyro
 import numpyro.distributions as dist
 from jax import vmap
 from jax.nn import softmax
+from numpyro.infer.reparam import TransformReparam
 
 from .model_spec import ModelSpec
 from .renewal_model.model_options import DirMultinomialSeq
+
+
+def compute_logit_anchors(seq_counts: np.ndarray, smooth_window: int = 7):
+    """Compute per-variant anchor dates and cumulative empirical-frequency basis
+    for numerically stable, scale-invariant MLR logits over arbitrarily long
+    time spans.
+
+    For constant daily growth rates ``r`` (shape ``(V,)``), standard MLR logits
+    ``beta_0 + r * t`` force late-emerging variants to have huge negative
+    intercepts at ``t = 0`` (e.g. ``-1500`` over multi-year spans), causing
+    severe prior shrinkage and ill-conditioning.
+
+    Because ``softmax`` is invariant to any additive function of time ``m(t)``
+    shared across variants, we parameterize each variant's logit at its own
+    count-weighted median date ``t_anchor[v]`` relative to the cumulative
+    empirical-frequency-weighted mean growth rate ``m(t) = (C @ r)[t]``:
+
+        logits[t, v] = alpha[v] + r[v] * (t - t_anchor[v])
+                                - (m[t] - m[t_anchor[v]])
+
+    This yields an identical multinomial likelihood to standard MLR while
+    keeping every active variant's logit and every ``alpha[v]`` O(1) across
+    multi-year spans.
+
+    Parameters
+    ----------
+    seq_counts:
+        Array of shape ``(T, V)`` with daily sequence counts per variant.
+    smooth_window:
+        Moving-average window (days) used for the empirical reference weights.
+
+    Returns
+    -------
+    t_anchor:
+        Float32 array of shape ``(V,)`` giving each variant's median date index.
+    C:
+        Float32 array of shape ``(T, V)`` giving the centered cumulative
+        empirical frequency matrix ``sum_{u < t} emp_freq[u, v]``.
+    C_anchor:
+        Float32 array of shape ``(V, V)`` equal to ``C[t_anchor]``.
+    """
+    Y = np.nan_to_num(np.asarray(seq_counts, dtype=np.float64), nan=0.0)
+    T, V = Y.shape
+
+    # Per-variant count-weighted median date index (robust to tails).
+    t_anchor_idx = np.full(V, (T - 1) // 2, dtype=np.int64)
+    for v in range(V):
+        cs = np.cumsum(Y[:, v])
+        if cs[-1] > 0:
+            t_anchor_idx[v] = int(np.searchsorted(cs, 0.5 * cs[-1]))
+
+    # Smoothed empirical frequencies, interpolated across zero-count days.
+    if T > 0:
+        w = min(max(int(smooth_window), 1), T)
+        kernel = np.ones(w, dtype=np.float64)
+        num = np.apply_along_axis(
+            lambda x: np.convolve(x, kernel, mode="same"), 0, Y
+        )
+        den = num.sum(axis=1, keepdims=True)
+        emp = np.divide(num, np.maximum(den, 1e-12))
+        zero = den[:, 0] == 0
+        if np.all(zero):
+            emp[:] = 1.0 / max(V, 1)
+        elif np.any(zero):
+            valid = np.where(~zero)[0]
+            missing = np.where(zero)[0]
+            for v in range(V):
+                emp[missing, v] = np.interp(missing, valid, emp[valid, v])
+            emp /= np.maximum(emp.sum(axis=1, keepdims=True), 1e-12)
+    else:
+        emp = np.zeros((0, V), dtype=np.float64)
+
+    # Exact discrete antiderivative of emp, centered at T // 2 to minimize float32 magnitude.
+    C = np.zeros((T, V), dtype=np.float64)
+    if T > 1:
+        C[1:] = np.cumsum(emp[:-1], axis=0)
+    if T > 0:
+        C -= C[T // 2 : T // 2 + 1, :]
+
+    C_anchor = C[t_anchor_idx, :]
+    return (
+        t_anchor_idx.astype(np.float32),
+        C.astype(np.float32),
+        C_anchor.astype(np.float32),
+    )
 
 
 def simulate_MLR_freq(growth_advantage, freq0, tau, max_time):
@@ -35,25 +121,73 @@ def MLR_numpyro(
     var_names=None,
     dir_multinomial=False,
     xi_prior=None,
+    t_anchor=None,
+    C=None,
+    C_anchor=None,
 ):
-    _, N_variants = seq_counts.shape
+    N_time, N_variants = seq_counts.shape
     _, N_features = X.shape
 
-    # Sampling parameters
-    raw_beta = numpyro.sample(
-        "raw_beta",
-        dist.Normal(0.0, 3.0),
-        sample_shape=(N_features, N_variants - 1),
-    )
+    if t_anchor is not None and C is not None and C_anchor is not None:
+        # Anchored parameterization: alpha is the variant logit at its own
+        # median date t_anchor[v] relative to the empirical-mean growth
+        # envelope, keeping parameters O(1) over arbitrarily long spans.
+        reparam_config = {
+            "alpha": TransformReparam(),
+            "r": TransformReparam(),
+        }
+        with numpyro.handlers.reparam(config=reparam_config):
+            with numpyro.plate("variants", N_variants - 1):
+                raw_alpha = numpyro.sample(
+                    "alpha",
+                    dist.TransformedDistribution(
+                        dist.Normal(0.0, 1.0),
+                        dist.transforms.AffineTransform(0.0, 6.0),
+                    ),
+                )
+                raw_r = numpyro.sample(
+                    "r",
+                    dist.TransformedDistribution(
+                        dist.Normal(0.0, 1.0),
+                        dist.transforms.AffineTransform(0.0, 2.0),
+                    ),
+                )
 
-    beta = numpyro.deterministic(
-        "beta",
-        jnp.column_stack(
-            (raw_beta, jnp.zeros(N_features))
-        ),  # All parameters are relative to last column / variant
-    )
+        # Last column / variant is the pivot (alpha = 0, r = 0).
+        alpha = jnp.append(raw_alpha, 0.0)
+        r = jnp.append(raw_r, 0.0)
 
-    logits = jnp.dot(X, beta)  # Logit frequencies by variant
+        t = jnp.arange(N_time, dtype=r.dtype)
+        m = jnp.dot(C, r)  # (T,)
+        m_anchor = jnp.dot(C_anchor, r)  # (V,)
+        logits = (
+            alpha[None, :]
+            + (t[:, None] - t_anchor[None, :]) * r[None, :]
+            - (m[:, None] - m_anchor[None, :])
+        )
+
+        # Equivalent t=0 intercept and daily growth rate (2, V), pivot column 0.
+        beta_0_raw = alpha - t_anchor * r + m_anchor
+        beta_0 = beta_0_raw - beta_0_raw[-1]
+        beta = numpyro.deterministic("beta", jnp.vstack((beta_0, r)))
+    else:
+        # Fallback to unanchored design-matrix parameterization when anchors
+        # are not supplied directly.
+        raw_beta = numpyro.sample(
+            "raw_beta",
+            dist.Normal(0.0, 3.0),
+            sample_shape=(N_features, N_variants - 1),
+        )
+
+        beta = numpyro.deterministic(
+            "beta",
+            jnp.column_stack(
+                (raw_beta, jnp.zeros(N_features))
+            ),  # All parameters are relative to last column / variant
+        )
+
+        logits = jnp.dot(X, beta)  # Logit frequencies by variant
+
     freq = numpyro.deterministic("freq", softmax(logits, axis=-1))
 
     # Evaluate likelihood using either Multinomial or Dirichlet-multinomial
@@ -124,24 +258,21 @@ class MultinomialLogisticRegression(ModelSpec):
         T = len(data["N"])
         data["tau"] = self.tau
         data["X"] = self.make_ols_feature(0, T)  # Use intercept and time as predictors
+        t_anchor, C, C_anchor = compute_logit_anchors(data["seq_counts"])
+        data["t_anchor"] = t_anchor
+        data["C"] = C
+        data["C_anchor"] = C_anchor
 
     @staticmethod
     def forecast_frequencies(samples, forecast_L):
         """
-        Use posterior beta to forecast posterior frequenicies.
+        Use posterior daily growth rates and final observed-period frequencies
+        to forecast posterior frequencies without large-t intercept cancellation.
         """
-
-        # Making feature matrix for forecasting
-        last_T = samples["freq"].shape[1]
-        X = MultinomialLogisticRegression.make_ols_feature(
-            start=last_T, stop=last_T + forecast_L
-        )
-
-        # Posterior beta
-        beta = jnp.array(samples["beta"])
-
-        # Matrix multiplication by sample
-        dot_by_sample = vmap(jnp.dot, in_axes=(None, 0), out_axes=0)
-        logits = dot_by_sample(X, beta)  # Logit frequencies by variant
+        last_freq = jnp.clip(jnp.array(samples["freq"])[:, -1, :], 1e-30, 1.0)
+        log_last = jnp.log(last_freq)  # (S, V)
+        r = jnp.array(samples["beta"])[:, -1, :]  # (S, V)
+        dt = jnp.arange(1, forecast_L + 1, dtype=r.dtype)  # (L,)
+        logits = log_last[:, None, :] + dt[None, :, None] * r[:, None, :]
         samples["freq_forecast"] = softmax(logits, axis=-1)
         return samples
